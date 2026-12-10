@@ -1,11 +1,25 @@
 # Installing `pony` as one executable
 
-Each release of the inn carries the Rust client built for three machines.
+Each release of the inn carries the Rust client built for four machines.
 Nothing else is needed: no Node, no Rust, no library.
+
+One line picks the build for your machine, checks it against the release's
+`SHA256SUMS` and puts `pony` in `~/.local/bin`, without `sudo`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/fellowship-dev/prancing-pony/main/install.sh | sh
+```
+
+It is one short file; read it before you run it. `PONY_VERSION=0.3.0` before
+`sh` picks a release other than the latest, and `PONY_BIN_DIR` another
+folder. If the archive does not match, it says so and installs nothing.
+Running it again updates the client. The lines further down do the same by
+hand.
 
 | Your machine | `target` |
 |---|---|
 | Linux, Intel or AMD, any distribution | `x86_64-unknown-linux-musl` |
+| Linux, ARM, any distribution, from the release after 0.3.0 | `aarch64-unknown-linux-musl` |
 | Mac, Apple silicon | `aarch64-apple-darwin` |
 | Mac, Intel | `x86_64-apple-darwin` |
 
@@ -40,7 +54,7 @@ xattr -d com.apple.quarantine ~/.local/bin/pony
 
 ## What was tried
 
-The Linux executable is run by the client tests in the workflow that builds
+Each Linux executable is run by the client tests in the workflow that builds
 it. The two Mac executables are built on Linux, where they cannot run; the
 workflow checks only that each is a Mach-O executable for its processor.
 
@@ -49,4 +63,8 @@ workflow checks only that each is a Mach-O executable for its processor.
   `read`, `work` and `say` answered against the pilot for two seats, on the
   `pony.db` the Node client had written.
 - **Mac, Apple silicon: not tried** yet.
+- **Linux, ARM: not tried** yet. No release carries it so far.
+- **`install.sh`: tried on Linux, Intel**, by CI on every change: it installs
+  release 0.3.0 and the latest, and refuses an archive with one bit changed.
+  On a Mac: **not tried** yet.
 - `pony on`, the hooks and `pony watch` on a Mac: **not tried** yet.

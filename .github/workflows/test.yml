@@ -153,3 +153,80 @@ jobs:
           grep -Eq "could not open \(HTTP error: 40[14]" "$home/err"
       # The same client tests, run against the executable instead of bin/pony.mjs.
       - run: PONY_BIN="$PWD/rust/target/release/pony" node --import ./test/register.mjs --test "test/client-*.test.mjs"
+
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: install.sh reads as a script to dash and to bash
+        run: dash -n install.sh && bash --posix -n install.sh
+      - name: Piped to sh, it puts the pony of release 0.3.0 in the folder it is told to
+        run: |
+          bin="$(mktemp -d)"
+          cat install.sh | PONY_VERSION=0.3.0 PONY_BIN_DIR="$bin" sh | tee said.txt
+          test "$("$bin/pony" --version)" = "pony 0.3.0"
+          grep -Fx "pony 0.3.0 is at $bin/pony" said.txt
+          grep -F "$bin is not on your PATH" said.txt
+          cat install.sh | PONY_VERSION=v0.3.0 PONY_BIN_DIR="$bin" PATH="$bin:$PATH" sh | tee said.txt
+          grep -F "$bin is on your PATH" said.txt
+      - name: With no version named, it installs the latest release and names the version that pony gives
+        run: |
+          bin="$(mktemp -d)"
+          PONY_BIN_DIR="$bin" sh install.sh | tee said.txt
+          grep -Fx "$("$bin/pony" --version) is at $bin/pony" said.txt
+      - name: Keep a copy of release 0.3.0 in a folder
+        run: |
+          mkdir served
+          from=https://github.com/fellowship-dev/prancing-pony/releases/download/v0.3.0
+          curl -fsSL "$from/SHA256SUMS" -o served/SHA256SUMS
+          curl -fsSL "$from/pony-0.3.0-x86_64-unknown-linux-musl.tar.gz" -o served/pony-0.3.0-x86_64-unknown-linux-musl.tar.gz
+          echo "served=file://$PWD/served" >> "$GITHUB_ENV"
+      - name: It installs from that folder as it is
+        run: |
+          bin="$(mktemp -d)"
+          PONY_DOWNLOAD_BASE="$served" PONY_BIN_DIR="$bin" sh install.sh
+          test "$("$bin/pony" --version)" = "pony 0.3.0"
+      - name: It refuses a version the folder does not hold
+        run: |
+          bin="$(mktemp -d)"
+          status=0
+          PONY_VERSION=0.2.0 PONY_DOWNLOAD_BASE="$served" PONY_BIN_DIR="$bin" sh install.sh 2> refusal.txt || status=$?
+          cat refusal.txt
+          test "$status" -ne 0
+          grep -F "lists no build for this machine (x86_64-unknown-linux-musl) at version 0.2.0" refusal.txt
+          test -z "$(ls -A "$bin")"
+      - name: With one bit of the archive changed, it refuses and leaves no pony behind
+        run: |
+          python3 -c "import sys; path = sys.argv[1]; held = bytearray(open(path, 'rb').read()); held[len(held) // 2] ^= 1; open(path, 'wb').write(held)" served/pony-0.3.0-x86_64-unknown-linux-musl.tar.gz
+          bin="$(mktemp -d)"
+          status=0
+          PONY_DOWNLOAD_BASE="$served" PONY_BIN_DIR="$bin" sh install.sh > said.txt 2> refusal.txt || status=$?
+          cat said.txt refusal.txt
+          test "$status" -ne 0
+          grep -F "does not match SHA256SUMS" refusal.txt
+          test -z "$(ls -A "$bin")"
+      - name: It leaves the pony already there alone when the new archive does not match
+        run: |
+          bin="$(mktemp -d)"
+          printf 'the pony from before\n' > "$bin/pony"
+          status=0
+          PONY_DOWNLOAD_BASE="$served" PONY_BIN_DIR="$bin" sh install.sh 2> refusal.txt || status=$?
+          test "$status" -ne 0
+          test "$(cat "$bin/pony")" = "the pony from before"
+          test "$(ls -A "$bin")" = pony
+
+  install-on-arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release 0.3.0 has no build for Linux on ARM, and install.sh says so and installs nothing
+        run: |
+          bin="$(mktemp -d)"
+          status=0
+          PONY_VERSION=0.3.0 PONY_BIN_DIR="$bin" sh install.sh 2> refusal.txt || status=$?
+          cat refusal.txt
+          test "$status" -ne 0
+          grep -F "lists no build for this machine (aarch64-unknown-linux-musl) at version 0.3.0" refusal.txt
+          test -z "$(ls -A "$bin")"

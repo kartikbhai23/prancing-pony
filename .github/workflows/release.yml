@@ -1,8 +1,8 @@
 name: release
 
-# The Rust client as one file to download, for Linux and both kinds of Mac.
+# The Rust client as one file to download, for both kinds of Linux and both kinds of Mac.
 # A tag v<version> publishes a release; run by hand it builds and checks the
-# same three archives and publishes nothing.
+# same four archives and publishes nothing.
 on:
   push:
     tags: ["v*"]
@@ -13,16 +13,17 @@ permissions:
 
 jobs:
   build:
-    # All three on Linux: GitHub's macOS runners do not start for this account
+    # All four on Linux: GitHub's macOS runners do not start for this account
     # (see macos.yml). zig is the C compiler and linker for every target, so
-    # the bundled SQLite and ring build for a Mac from here. The Linux build
-    # is musl, linked statically: one file that runs on any x86_64 Linux,
-    # whatever C library it has.
+    # the bundled SQLite and ring build for a Mac from here. The Linux builds
+    # are musl, linked statically: one file that runs on any Linux with that
+    # processor, whatever C library it has. The ARM one is built on an ARM
+    # runner, so the checks below run it too.
     strategy:
       fail-fast: false
       matrix:
-        target: [x86_64-unknown-linux-musl, x86_64-apple-darwin, aarch64-apple-darwin]
-    runs-on: ubuntu-latest
+        target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl, x86_64-apple-darwin, aarch64-apple-darwin]
+    runs-on: ${{ startsWith(matrix.target, 'aarch64-unknown-linux') && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4

@@ -163,8 +163,13 @@ seat the other set up. It is a candidate, not yet the client people install.
 cargo build --release --locked --manifest-path rust/Cargo.toml   # gives rust/target/release/pony
 ```
 
-A release carries it already built, for Linux and for both kinds of Mac:
-[docs/install.md](install.md) says how to download it and check it.
+A release carries it already built, for Linux and for both kinds of Mac. One
+line downloads the build for your machine, checks it and puts it in
+`~/.local/bin`; [docs/install.md](install.md) says the same by hand.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/fellowship-dev/prancing-pony/main/install.sh | sh
+```
 
 Nothing keeps the two alike by hand. CI builds the executable on Linux and
 macOS and runs the client tests against it, and one of those tests sends
