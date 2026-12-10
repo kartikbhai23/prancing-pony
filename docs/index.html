@@ -179,6 +179,7 @@
   .tool:hover { background: var(--muted); }
   .tool:disabled { opacity: .5; }
   .tool.live { background: var(--warn); color: #fff; }
+  .unshown { display: block; color: var(--dim); font-size: 13px; margin: 4px 0; }
   .shot { display: block; height: 180px; max-width: 100%; object-fit: contain; object-position: left; border-radius: 10px; margin: 4px 0; }
 
   #shade { position: fixed; inset: 0; background: rgba(0, 0, 0, .5); z-index: 20; }
@@ -473,7 +474,7 @@ async function openRoom(name) {
   $("composer").hidden = false; $("pill").hidden = true; $("closeBtn").hidden = !owner;
   replyTo(null); $("roomNote").hidden = true; loadNote(name);
   if (!$("find").hidden) closeFind();
-  $("log").replaceChildren();
+  $("log").replaceChildren(); forgetKeptFiles();
   closeDrawers();
   unread.delete(name); mentioned.delete(name); drawRooms();
   store.set("room." + inn.inn, name);
@@ -546,7 +547,57 @@ function identicon(nick) {
 }
 
 const NAME = /^@[a-z0-9_-]+/i;
-const PICTURE_KEPT_BY_THE_INN = /^\/files\/[0-9a-f]{32}\/[A-Za-z0-9._-]{1,80}\.(?:png|jpe?g|gif|webp|avif)$/i;
+const FILE_KEPT_BY_THE_INN = /^\/files\/[0-9a-f]{32}\/[A-Za-z0-9._-]{1,80}$/;
+const PICTURE_TYPES = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif" };
+const pictureType = (address) => PICTURE_TYPES[address.split(".").pop().toLowerCase()];
+let keptFiles = new Map();
+function keptFile(address) {
+  if (!keptFiles.has(address)) {
+    const kept = keptFiles, fetched = (async () => {
+      let answer;
+      try { answer = await fetch(address, { headers: key ? { authorization: "Bearer " + key } : {} }); }
+      catch (error) { throw Object.assign(new Error("the inn could not be reached"), { unanswered: true }); }
+      if (!answer.ok) throw new Error((await answer.json().catch(() => ({}))).error || "the inn answered " + answer.status);
+      return URL.createObjectURL(new Blob([await answer.blob()], { type: pictureType(address) || "application/octet-stream" }));
+    })();
+    fetched.catch(() => { if (kept.get(address) === fetched) kept.delete(address); });
+    keptFiles.set(address, fetched);
+  }
+  return keptFiles.get(address);
+}
+function forgetKeptFiles() {
+  for (const fetched of keptFiles.values()) fetched.then((held) => URL.revokeObjectURL(held), () => {});
+  keptFiles = new Map();
+}
+const picturesToCome = new IntersectionObserver((seen) => {
+  for (const one of seen) if (one.isIntersecting) { picturesToCome.unobserve(one.target); one.target.fetchIt(); }
+}, { rootMargin: "300px" });
+function showKeptPicture(link, address) {
+  const name = address.split("/").pop(), picture = el("img", "shot");
+  const unshown = (reason) => link.replaceWith(el("span", "unshown", "Picture " + name + " is not shown: " + reason));
+  picture.alt = name;
+  picture.fetchIt = async () => {
+    picture.onerror = () => unshown("this page cannot draw it");
+    try { picture.src = link.href = await keptFile(address); }
+    catch (error) {
+      if (!error.unanswered) return unshown(error.message);
+      picture.onerror = () => unshown(error.message);
+      picture.src = link.href = address;
+    }
+  };
+  link.removeAttribute("href");
+  link.replaceChildren(picture);
+  picturesToCome.observe(picture);
+}
+async function saveKeptFile(address) {
+  const save = el("a"); save.download = address.split("/").pop();
+  try { save.href = await keptFile(address); }
+  catch (error) {
+    if (!error.unanswered) return note("Not opened: " + error.message);
+    save.href = address; save.target = "_blank"; save.rel = "noopener noreferrer";
+  }
+  save.click();
+}
 function mentionsMe(body) {
   if (!me) return false;
   const name = me.nick.replace(/^@/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -582,10 +633,10 @@ function plainWords(text) {
         const url = new URL(part);
         const a = el("a", null, part);
         a.href = url.href; a.target = "_blank"; a.rel = "noopener noreferrer nofollow";
-        if (url.origin === (base || location.origin) && PICTURE_KEPT_BY_THE_INN.test(url.pathname)) {
-          const picture = el("img", "shot"); picture.src = url.href; picture.alt = url.pathname.split("/").pop(); picture.loading = "lazy";
-          picture.onerror = () => a.replaceChildren(part);
-          a.replaceChildren(picture);
+        if (url.origin === (base || location.origin) && FILE_KEPT_BY_THE_INN.test(url.pathname)) {
+          const address = url.origin + url.pathname;
+          if (pictureType(address)) showKeptPicture(a, address);
+          else a.onclick = (event) => { event.preventDefault(); saveKeptFile(address); };
         }
         frag.append(a);
         continue;
@@ -1271,7 +1322,7 @@ function putInBox(text) {
 
 async function attach(file) {
   $("attach").disabled = true;
-  try { putInBox((await hand("/api/files?name=" + encodeURIComponent(file.name || "file"), file, file.type)).url); }
+  try { putInBox((await hand("/api/files?name=" + encodeURIComponent(file.name || "file") + "&room=" + encodeURIComponent(current), file, file.type)).url); }
   catch (error) { note("Not attached: " + error.message); }
   $("attach").disabled = false;
 }

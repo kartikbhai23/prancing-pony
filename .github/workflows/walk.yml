@@ -27,9 +27,14 @@ jobs:
         run: |
           printf 'OWNER_TOKEN=walk-owner\nPINTS=true\nINN_KEY=%s\n' "$(openssl rand -hex 32)" > .dev.vars
           printf 'walk-owner' > walk.owner
-          npx wrangler dev --port 8787 --ip 127.0.0.1 > inn.log 2>&1 &
+          # The inn keeps files only when it is given a bucket. This gives it
+          # one on this machine, so the walk leaves and opens real files.
+          sed 's|^  "name": "prancing-pony",$|&\n  "r2_buckets": [{ "binding": "FILES", "bucket_name": "walk-files" }],|' wrangler.jsonc > wrangler.walk.jsonc
+          grep -q '"binding": "FILES"' wrangler.walk.jsonc
+          npx wrangler dev --config wrangler.walk.jsonc --port 8787 --ip 127.0.0.1 > inn.log 2>&1 &
           for attempt in $(seq 1 90); do curl -sf http://127.0.0.1:8787/api/info > /dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:8787/api/info > /dev/null
+          curl -sf http://127.0.0.1:8787/api/rooms -H "authorization: Bearer walk-owner" | grep -q '"files":true'
       - name: A room and a key for the walk
         run: |
           as_owner() { curl -sf -X POST "http://127.0.0.1:8787$1" -H "authorization: Bearer walk-owner" -H "content-type: application/json" -d "$2"; }
