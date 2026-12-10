@@ -422,6 +422,25 @@ for (const size of [{ name: "desktop", width: 1280, height: 800, mobile: false }
     await run("loadPeople()");
     const plainAgain = await soon(`[...document.querySelectorAll('#log .who')].filter((w) => w.dataset.nick === "walk-outside").every((w) => w.textContent === "walk-outside") && document.querySelectorAll('#peopleList .display').length === 0 && [...document.querySelectorAll('#log .handle')].every((h) => h.textContent === "")`);
     check(size.name, "emptying the display name and the status in the Edit box clears both, and names read as usernames again", cleared.box && cleared.shut && cleared.sent.join() === "/api/display,/api/status" && afterClear.display === "" && afterClear.status === "" && plainAgain, JSON.stringify({ cleared, afterClear, plainAgain }));
+    const slowStatus = `saving ${size.name} ${stamp}`;
+    const refusal = "the walk's inn refuses this status";
+    const holdStatus = (ms, refuseWith) => run(`(() => { const real = window.fetch; window.walkPromptFetch = real; window.walkStatusPosts = 0; window.fetch = async (asked, how = {}) => { if (how.method !== "POST" || !String(asked).endsWith("/api/status")) return real(asked, how); window.walkStatusPosts += 1; await new Promise((later) => setTimeout(later, ${ms})); return ${refuseWith ? `new Response(JSON.stringify({ error: ${JSON.stringify(refuseWith)} }), { status: 409, headers: { "content-type": "application/json" } })` : "real(asked, how)"}; }; })()`);
+    const tapSaveTwiceAndEnter = (status) => run(`(() => { ${openEditBox} field("Status").value = ${JSON.stringify(status)}; const go = box.querySelector('.go'), cancel = box.querySelector('.acts button:not(.go)'); go.click(); go.click(); field("Status").dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); return { off: go.disabled, reads: go.textContent, cancelOff: cancel.disabled, open: !box.hidden }; })()`);
+    await holdStatus(1500);
+    const saving = await tapSaveTwiceAndEnter(slowStatus);
+    await sleep(300);
+    await shot(`${size.name}-edit-saving`);
+    const shutOnceSaved = await soon("document.getElementById('sheet').hidden", 8000);
+    const savedOnce = { ...saving, shut: shutOnceSaved, posts: await run("window.walkStatusPosts"), kept: await statusKept(meAs) };
+    await run("window.fetch = window.walkPromptFetch; closeSheet()");
+    check(size.name, "from the tap on Save until the inn answers, Save is off and reads Saving…, Cancel stays on, a second tap and Enter send nothing more, and then the box closes", savedOnce.off && savedOnce.reads === "Saving…" && !savedOnce.cancelOff && savedOnce.open && savedOnce.shut && savedOnce.posts === 1 && savedOnce.kept === slowStatus, JSON.stringify(savedOnce));
+    await holdStatus(600, refusal);
+    const asking = await tapSaveTwiceAndEnter("refused " + slowStatus);
+    await soon("[...document.querySelectorAll('#sheet .wrong')].some((wrong) => wrong.textContent)", 8000);
+    const refusedSave = { asking, ...(await run(`(() => { const box = document.getElementById('sheet'), go = box.querySelector('.go'), wrong = [...box.querySelectorAll('.wrong')].find((one) => one.textContent); return { open: !box.hidden, off: go.disabled, reads: go.textContent, reason: wrong ? wrong.textContent : '', under: wrong ? wrong.previousElementSibling.getAttribute('aria-label') : '', typed: box.querySelector('input[aria-label^="Status"]').value }; })()`)), posts: await run("window.walkStatusPosts"), kept: await statusKept(meAs) };
+    await run("window.fetch = window.walkPromptFetch; closeSheet()");
+    check(size.name, "a save the inn refuses leaves the box open with what was typed and the inn's reason under its input, and Save is on again and reads Save", refusedSave.asking.off && refusedSave.asking.reads === "Saving…" && refusedSave.open && !refusedSave.off && refusedSave.reads === "Save" && refusedSave.reason === refusal && refusedSave.under.startsWith("Status") && refusedSave.typed === "refused " + slowStatus && refusedSave.posts === 1 && refusedSave.kept === slowStatus, JSON.stringify(refusedSave));
+    await saveInEditBox({ Status: "" });
     if (!(await run("sockets"))) {
       const newest = (await (await fetch(`${innBase}/api/rooms/${room}/messages?limit=1`, { headers: { authorization: "Bearer " + key, "user-agent": "prancing-pony-walk/0.1" } })).json()).messages[0].seq;
       await send(`/api/rooms/${room}/reactions`, { as: outside.as, to: newest, emoji: "👍", on: true });

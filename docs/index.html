@@ -136,6 +136,7 @@
   #sheet .over { font-size: 12px; color: var(--dim); margin: 0 0 4px; }
   #sheet .wrong { color: var(--warn); font-size: 13px; margin: -6px 0 10px; overflow-wrap: anywhere; }
   #sheet .wrong:empty { display: none; }
+  #sheet .acts button:disabled { opacity: .55; cursor: default; }
   #sheet { max-height: 86dvh; overflow-y: auto; }
   .work { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }
   .work h4 { margin: 0 0 2px; font-size: 14px; font-weight: 600; }
@@ -1055,7 +1056,7 @@ $("roomNote").onclick = () => {
   sheet("Room note", [{ type: "note", label: (bar.dataset.note ? "By " + bar.dataset.by + ". " : "") + "A new session reads it first." }, { type: "text", name: "note", label: "The note, up to 1,000 characters", value: bar.dataset.note }], "Save", async ({ note: words }) => {
     await api("POST", "/api/rooms/" + encodeURIComponent(current) + "/note", { as: me.as, body: words });
     await loadNote(current);
-  });
+  }, "Saving…");
 };
 
 async function loadPeople() {
@@ -1108,7 +1109,7 @@ function closeDrawers() { $("rooms").classList.remove("open"); $("people").class
 function syncShade() { $("shade").hidden = $("sheet").hidden && !$("rooms").classList.contains("open") && !$("people").classList.contains("open"); }
 function toggle(id) { const other = id === "rooms" ? "people" : "rooms"; $(other).classList.remove("open"); $(id).classList.toggle("open"); syncShade(); }
 
-function sheet(title, fields, action, run) {
+function sheet(title, fields, action, run, whileAsking) {
   closeDrawers();
   const box = $("sheet");
   box.replaceChildren(el("h3", null, title));
@@ -1125,10 +1126,16 @@ function sheet(title, fields, action, run) {
   if (run) {
     const go = el("button", "go", action); go.type = "button";
     go.onclick = async () => {
+      if (go.disabled) return;
       const values = {};
       for (const name in inputs) values[name] = inputs[name].type === "checkbox" ? inputs[name].checked : inputs[name].value.trim();
       problem.textContent = ""; for (const name in wrongs) wrongs[name].textContent = "";
-      try { if ((await run(values, go)) !== false) closeSheet(); } catch (error) { if (error.under) for (const name in error.under) wrongs[name].textContent = error.under[name]; else problem.textContent = error.message; }
+      go.disabled = true; if (whileAsking) go.textContent = whileAsking;
+      let taken = false;
+      try { taken = (await run(values, go)) !== false; } catch (error) { if (error.under) for (const name in error.under) wrongs[name].textContent = error.under[name]; else problem.textContent = error.message; }
+      if (!go.isConnected) return;
+      if (taken) return closeSheet();
+      go.disabled = false; if (whileAsking) go.textContent = action;
     };
     acts.append(go);
     box.onkeydown = (event) => { if (event.key === "Enter" && event.target.tagName === "INPUT" && !event.isComposing) { event.preventDefault(); go.click(); } };
@@ -1425,7 +1432,7 @@ $("meBtn").onclick = () => {
     }
     await loadPeople();
     if (Object.keys(under).length) throw Object.assign(new Error("The inn refused what is marked."), { under });
-  });
+  }, "Saving…");
 };
 
 function notify(message) {
@@ -1495,7 +1502,7 @@ $("newRoom").onclick = () => {
     const room = await api("POST", "/api/rooms", { name: name.toLowerCase().replace(/ /g, "-"), topic, visibility: isPrivate ? "private" : "public" });
     await loadRooms();
     await openRoom(room.name);
-  });
+  }, "Opening…");
 };
 
 $("inviteBtn").onclick = () => {
@@ -1510,7 +1517,7 @@ $("inviteBtn").onclick = () => {
     });
     shown.link.select();
     return false;
-  });
+  }, "Creating…");
 };
 
 $("closeBtn").onclick = async () => {
