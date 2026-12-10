@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { crc32, deflateSync } from "node:zlib";
 
 const args = Object.fromEntries(process.argv.slice(2).join(" ").split("--").filter(Boolean).map((pair) => { const [name, ...rest] = pair.trim().split(" "); return [name, rest.join(" ")]; }));
 if (!args.page || !args.inn || !args.room || !args["key-file"]) {
@@ -32,13 +33,16 @@ await new Promise((done) => (socket.onopen = done));
 let nextId = 0;
 const waiting = new Map();
 const asked = [];
+const requested = [];
 let sayNoOnce = false;
 const problems = [];
 socket.onmessage = (event) => {
   const message = JSON.parse(event.data);
   if (message.id && waiting.has(message.id)) { waiting.get(message.id)(message); waiting.delete(message.id); }
   if (message.method === "Page.javascriptDialogOpening") { asked.push(message.params.message); socket.send(JSON.stringify({ id: ++nextId, method: "Page.handleJavaScriptDialog", params: { accept: !sayNoOnce } })); sayNoOnce = false; }
-  if (message.method === "Fetch.requestPaused") socket.send(JSON.stringify({ id: ++nextId, method: "Fetch.fulfillRequest", params: { requestId: message.params.requestId, responseCode: 200, responseHeaders: [{ name: "content-type", value: "image/png" }], body: ONE_DOT_PNG } }));
+  if (message.method === "Fetch.requestPaused") socket.send(JSON.stringify({ id: ++nextId, method: "Fetch.fulfillRequest", params: message.params.request.method === "GET" ? { requestId: message.params.requestId, responseCode: 200, responseHeaders: [{ name: "content-type", value: "image/png" }], body: STRIPED_PNG.toString("base64") } : { requestId: message.params.requestId, responseCode: 404 } }));
+  if (message.method === "Network.requestWillBeSent") requested.push({ address: message.params.request.url, method: message.params.request.method, withKey: Object.entries(message.params.request.headers).some(([name, value]) => name.toLowerCase() === "authorization" && value === "Bearer " + key) });
+  if (message.method === "Network.webSocketCreated") requested.push({ address: message.params.url, method: "GET", withKey: false });
   if (message.method === "Runtime.exceptionThrown") problems.push("page error: " + (message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text).split("\n")[0]);
   if (message.method === "Runtime.consoleAPICalled" && message.params.type === "error") problems.push("console error: " + message.params.args.map((a) => a.value || a.description || "").join(" ").slice(0, 200));
 };
@@ -74,13 +78,28 @@ const send = async (path, body) => {
 };
 const say = (body, as) => send(`/api/rooms/${room}/messages`, { as, body });
 
-const ONE_DOT_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+const pngPart = (kind, data) => { const body = Buffer.concat([Buffer.from(kind), data]), length = Buffer.alloc(4), sum = Buffer.alloc(4); length.writeUInt32BE(data.length); sum.writeUInt32BE(crc32(body)); return Buffer.concat([length, body, sum]); };
+const stripedPng = (width, height) => {
+  const head = Buffer.alloc(13), rows = Buffer.alloc(height * (1 + width * 3));
+  head.writeUInt32BE(width, 0); head.writeUInt32BE(height, 4); head.set([8, 2, 0, 0, 0], 8);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) rows.set((x + y) % 16 < 8 ? [196, 120, 40] : [40, 90, 60], y * (1 + width * 3) + 1 + x * 3);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), pngPart("IHDR", head), pngPart("IDAT", deflateSync(rows)), pngPart("IEND", Buffer.alloc(0))]);
+};
+const STRIPED_PNG = stripedPng(96, 64);
+const INN_BEFORE_FILES_HAD_ROOMS = innBase + "/files/" + "0d".repeat(16) + "/old-inn.png";
 const results = [];
 const check = (size, name, pass, detail = "") => { results.push({ size, name, pass: !!pass, detail }); console.log(`${pass ? "ok  " : "FAIL"} ${size} ${name}${detail ? " — " + detail : ""}`); };
 
 await cdp("Page.enable");
 await cdp("Runtime.enable");
-await cdp("Fetch.enable", { patterns: [{ urlPattern: "*/files/*" }] });
+await cdp("Network.enable");
+await cdp("Fetch.enable", { patterns: [{ urlPattern: INN_BEFORE_FILES_HAD_ROOMS }] });
+const keepsFiles = (await (await fetch(innBase + "/api/rooms", { headers: asWalk })).json()).files === true;
+const leaveFile = async (name, type, bytes) => {
+  const answer = await fetch(`${innBase}/api/files?name=${name}&room=${room}`, { method: "POST", headers: { ...asWalk, "content-type": type }, body: bytes });
+  if (!answer.ok) throw new Error(`leaving ${name} at the inn answered ${answer.status}`);
+  return innBase + new URL((await answer.json()).url).pathname;
+};
 const innId = JSON.parse((await (await fetch(innBase + "/api/info", { headers: { "user-agent": "prancing-pony-walk/0.1" } })).json()).manifest).inn;
 const outside = await (await fetch(innBase + "/api/hello", { method: "POST", headers: { authorization: "Bearer " + key, "content-type": "application/json", "user-agent": "prancing-pony-walk/0.1" }, body: JSON.stringify({ name: "walk-outside" }) })).json();
 
@@ -482,27 +501,55 @@ for (const size of [{ name: "desktop", width: 1280, height: 800, mobile: false }
       await until(`${bodyOf(theirLine)}.textContent === ${JSON.stringify(`theirs ${secret} (test line)`)}`, "a line shown again reads as before");
       check(size.name, "you can hide your own line; only a moderator is offered to show what another hid; a line shown again reads as before", offers.mine && offers.theirs === offers.moderator, JSON.stringify(offers));
     }
-    const keptFile = innBase + "/files/" + "ab".repeat(16) + "/map.png";
-    await run(`(() => { const real = window.fetch; window.fetch = async (asked, how = {}) => { const where = String(asked); if (where.includes("/api/files?name=")) return new Response(JSON.stringify({ url: ${JSON.stringify(keptFile)} }), { status: 201 }); if (where.endsWith("/api/transcribe")) return new Response(JSON.stringify({ text: "dictated in the walk" })); const answer = await real(asked, how); if (where.endsWith("/api/rooms") && how.method === "GET") return new Response(JSON.stringify({ ...(await answer.json()), files: true, speech: true })); return answer; }; navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [] }); window.MediaRecorder = class { constructor() { this.state = "inactive"; this.mimeType = "audio/webm"; } start() { this.state = "recording"; } stop() { this.state = "inactive"; this.ondataavailable({ data: new Blob(["a clip"]) }); this.onstop(); } }; })()`);
+    await run(`(() => { const real = window.fetch; window.fetch = async (asked, how = {}) => { const where = String(asked); if (where.endsWith("/api/transcribe")) return new Response(JSON.stringify({ text: "dictated in the walk" })); const answer = await real(asked, how); if (where.endsWith("/api/rooms") && how.method === "GET") return new Response(JSON.stringify({ ...(await answer.json()), speech: true })); return answer; }; navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [] }); window.MediaRecorder = class { constructor() { this.state = "inactive"; this.mimeType = "audio/webm"; } start() { this.state = "recording"; } stop() { this.state = "inactive"; this.ondataavailable({ data: new Blob(["a clip"]) }); this.onstop(); } }; })()`);
     await run("loadRooms()");
     const tools = await run("(() => { const s = document.getElementById('send').getBoundingClientRect(), t = document.getElementById('text').getBoundingClientRect(); return { attach: !!document.getElementById('attach').offsetParent, mic: !!document.getElementById('mic').offsetParent, sendRight: s.right, w: innerWidth, box: t.width }; })()");
-    check(size.name, "an inn that keeps files and writes down speech shows both buttons, with room left to type", tools.attach && tools.mic && tools.sendRight <= tools.w && tools.box >= 150, JSON.stringify(tools));
-    await run("(() => { const picked = new DataTransfer(); picked.items.add(new File(['x'], 'map.png', { type: 'image/png' })); const input = document.getElementById('file'); input.files = picked.files; input.dispatchEvent(new Event('change')); })()");
-    await until(`document.getElementById('text').value === ${JSON.stringify(keptFile)}`, "the attached file's link lands in the box");
-    check(size.name, "attaching a file puts its link in the box", true);
+    check(size.name, keepsFiles ? "an inn that keeps files and writes down speech shows both buttons, with room left to type" : "an inn that keeps no files but writes down speech shows the microphone and no attach button, with room left to type", tools.attach === keepsFiles && tools.mic && tools.sendRight <= tools.w && tools.box >= 150, JSON.stringify(tools));
+    if (keepsFiles) {
+      await run(`(() => { const picked = new DataTransfer(); picked.items.add(new File([Uint8Array.from(atob(${JSON.stringify(STRIPED_PNG.toString("base64"))}), (c) => c.charCodeAt(0))], 'map.png', { type: 'image/png' })); const input = document.getElementById('file'); input.files = picked.files; input.dispatchEvent(new Event('change')); })()`);
+      await soon(`/\\/files\\/[0-9a-f]{32}\\/map\\.png$/.test(document.getElementById('text').value) || [...document.querySelectorAll('#log .note')].some((n) => n.textContent.startsWith('Not attached'))`);
+      const attached = await run(`({ box: document.getElementById('text').value, refusal: ([...document.querySelectorAll('#log .note')].find((n) => n.textContent.startsWith('Not attached')) || {}).textContent || '' })`);
+      const leftIn = /\/files\/[0-9a-f]{32}\/map\.png$/.test(attached.box) ? await fetch(innBase + new URL(attached.box).pathname) : null;
+      check(size.name, "attaching a file leaves it at the inn for the room you are in, puts its link in the box, and the inn opens that link to nobody without a key", !!leftIn && (leftIn.status === 401 || leftIn.status === 404) && !attached.refusal, JSON.stringify({ ...attached, bare: leftIn && leftIn.status }));
+    }
+    const inBox = await run("document.getElementById('text').value");
     await run("document.getElementById('mic').click()");
     await until("document.getElementById('mic').classList.contains('live')", "the microphone shows it is recording");
     await run("document.getElementById('mic').click()");
-    await until(`document.getElementById('text').value === ${JSON.stringify(keptFile + " dictated in the walk")}`, "the dictated words land in the box");
+    await until(`document.getElementById('text').value === ${JSON.stringify((inBox ? inBox + " " : "") + "dictated in the walk")}`, "the dictated words land in the box");
     const spoken = await run("({ live: document.getElementById('mic').classList.contains('live'), sent: [...document.querySelectorAll('#log .body')].some((b) => b.textContent.includes('dictated in the walk')) })");
     check(size.name, "dictating puts the words in the box to edit, and sends nothing", !spoken.live && !spoken.sent, JSON.stringify(spoken));
     await run("(() => { const box = document.getElementById('text'); box.value = ''; box.dispatchEvent(new Event('input')); })()");
     const pictured = `picture-${size.name}-${Date.now()}`;
-    await say(`${pictured} ${keptFile} and https://example.com/elsewhere.png (test line)`, outside.as);
-    await until(`[...document.querySelectorAll('#log .body')].some((b) => b.textContent.includes(${JSON.stringify(pictured)}))`, "the line with a picture appears");
-    await until(`[...document.querySelectorAll('#log img.shot')].some((i) => i.complete)`, "the picture loads or fails");
-    const pictures = await run(`(() => { const b = [...document.querySelectorAll('#log .body')].find((x) => x.textContent.includes(${JSON.stringify(pictured)})); const shown = [...b.querySelectorAll('img')].filter((i) => i.naturalWidth > 0); return { shown: shown.length, from: shown[0] && shown[0].src, links: b.querySelectorAll('a').length }; })()`);
-    check(size.name, "a picture keptFile by this inn is shown, and one from elsewhere stays a link", pictures.shown === 1 && pictures.from === keptFile && pictures.links === 2, JSON.stringify(pictures));
+    const lineWith = (mark) => `[...document.querySelectorAll('#log .body')].reverse().find((b) => b.textContent.includes(${JSON.stringify(mark)}))`;
+    const sayAndSee = async (mark, body) => { await say(body, outside.as); await until(`!!${lineWith(mark)}`, `the line ${mark} appears`); };
+    await sayAndSee(`${pictured}-old`, `${pictured}-old ${INN_BEFORE_FILES_HAD_ROOMS} (test line)`);
+    await soon(`[...${lineWith(pictured + "-old")}.querySelectorAll('img')].some((i) => i.naturalWidth > 0)`);
+    const fromOldInn = await run(`(() => { const b = ${lineWith(pictured + "-old")}; const shown = [...b.querySelectorAll('img')].filter((i) => i.naturalWidth > 0); return { shown: shown.length, from: shown[0] ? shown[0].src : '', words: b.textContent }; })()`);
+    check(size.name, "on an inn from before files had rooms, which answers no page from elsewhere that sends a key for a file, a picture is still shown, by its bare address", fromOldInn.shown === 1 && fromOldInn.from === INN_BEFORE_FILES_HAD_ROOMS, JSON.stringify(fromOldInn));
+    if (keepsFiles) {
+      const keptPicture = await leaveFile("walk.png", "image/png", STRIPED_PNG);
+      const keptNotes = await leaveFile("notes.txt", "text/plain", "notes left by the walk");
+      const gone = innBase + "/files/" + "ab".repeat(16) + "/gone.png";
+      await sayAndSee(`${pictured}-gone`, `${pictured}-gone ${gone} (test line)`);
+      await soon(`!!${lineWith(pictured + "-gone")}.querySelector('.unshown')`);
+      const notThere = await run(`(() => { const b = ${lineWith(pictured + "-gone")}; return { notice: (b.querySelector('.unshown') || {}).textContent || '', pictures: b.querySelectorAll('img').length, words: b.textContent }; })()`);
+      check(size.name, "a picture the inn will not open shows a plain notice with the inn's reason in its place, not a broken picture", notThere.pictures === 0 && notThere.notice.includes("gone.png") && /no such file/.test(notThere.notice), JSON.stringify(notThere));
+      await sayAndSee(`${pictured}-notes`, `${pictured}-notes ${keptNotes} (test line)`);
+      const saved = await run(`(async () => { const link = ${lineWith(pictured + "-notes")}.querySelector('a'), got = { href: link.href }; const real = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { got.saved = { name: this.download, from: this.href.split(':')[0] }; }; document.addEventListener('click', (event) => { got.pageTookIt = event.defaultPrevented; event.preventDefault(); }, { once: true }); link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); for (let i = 0; i < 40 && !got.saved; i++) await new Promise((later) => setTimeout(later, 150)); HTMLAnchorElement.prototype.click = real; return got; })()`);
+      check(size.name, "a file kept by this inn that is not a picture is a link; a tap fetches it with the key and saves it under its name", saved.href === keptNotes && saved.pageTookIt && saved.saved && saved.saved.name === "notes.txt" && saved.saved.from === "blob", JSON.stringify(saved));
+      await sayAndSee(pictured, `${pictured} ${keptPicture} and https://example.com/elsewhere.png (test line)`);
+      await soon(`[...${lineWith(pictured)}.querySelectorAll('img')].some((i) => i.naturalWidth > 0)`);
+      const pictures = await run(`(() => { const b = ${lineWith(pictured)}; const shown = [...b.querySelectorAll('img')].filter((i) => i.naturalWidth > 0); return { shown: shown.length, width: shown[0] ? shown[0].naturalWidth : 0, from: shown[0] ? shown[0].src.split(':')[0] : '', links: b.querySelectorAll('a').length, words: b.textContent }; })()`);
+      const askedFor = requested.filter((one) => one.address === keptPicture && one.method === "GET");
+      check(size.name, "a picture kept by this inn is fetched with the key in a header, once, and drawn; one from elsewhere stays a link", pictures.shown === 1 && pictures.width === 96 && pictures.from === "blob" && pictures.links === 2 && askedFor.length === 1 && askedFor[0].withKey, JSON.stringify({ ...pictures, askedFor }));
+      await run(`fillBody(${lineWith(pictured)}, shown.find((line) => String(line.body).includes(${JSON.stringify(pictured + " ")})))`);
+      await soon(`[...${lineWith(pictured)}.querySelectorAll('img')].some((i) => i.naturalWidth > 0)`);
+      const again = requested.filter((one) => one.address === keptPicture && one.method === "GET").length;
+      check(size.name, "the same picture drawn a second time is not fetched a second time", again === 1 && (await run(`[...${lineWith(pictured)}.querySelectorAll('img')].filter((i) => i.naturalWidth > 0).length`)) === 1, `${again} requests`);
+    } else console.log(`note ${size.name}: this inn keeps no files, so attaching, pictures and saved files were not walked`);
+    const carried = { addresses: requested.filter((one) => one.address.includes(key)).map((one) => one.address.replace(key, "<the key>")), marks: await run(`[...document.querySelectorAll('[href], [src]')].filter((node) => String(node.href || node.src).includes(${JSON.stringify(key)})).length`) };
+    check(size.name, "no address the page asked for, links to or draws from carries the key", requested.length > 0 && carried.addresses.length === 0 && carried.marks === 0, JSON.stringify({ requests: requested.length, ...carried }));
     await sleep(300);
     await shot(`${size.name}-3-talking`);
 
