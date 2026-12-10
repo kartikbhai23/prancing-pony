@@ -11,7 +11,7 @@ const HOME = process.env.PONY_HOME || join(homedir(), ".local", "share", "pranci
 let SEAT = process.env.PONY_SESSION || "default";
 const AGENT = "prancing-pony-cli/0.1";
 
-const VERSION = "0.3.0";
+const VERSION = "0.3.1";
 class Fail extends Error { constructor(message, code = 2) { super(message); this.code = code; } }
 const fail = (message, code = 2) => { throw new Fail(message, code); };
 const codeFor = (status) => (status === 404 || status === 410 ? 3 : status === 401 || status === 403 ? 4 : status === 429 ? 7 : status === 400 || status === 409 ? 2 : 5);

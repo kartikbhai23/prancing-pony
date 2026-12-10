@@ -14,7 +14,7 @@ use serde_json::{json, Map, Value};
 use tungstenite::client::IntoClientRequest;
 
 const AGENT: &str = "prancing-pony-cli/0.1";
-const VERSION: &str = "0.3.0";
+const VERSION: &str = "0.3.1";
 const ENGAGED_MS: i64 = 10 * 60 * 1000;
 const INTERNAL: i32 = 1;
 const LOOK_ANYWAY_EVERY: Duration = Duration::from_secs(5 * 60);
